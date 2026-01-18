@@ -14,21 +14,21 @@ A simple Anki-style spaced repetition flashcard system for Neovim.
 
 ### Using [lazy.nvim](https://github.com/folke/lazy.nvim)
 ```lua
-{
-  'yourusername/ankivim.nvim',
+return {
+  'v/ankivim.nvim',
+  url = 'ssh://git@10.10.0.101/v/ankivim.git',
   config = function()
-    require('ankivim').setup()
-  end
-}
-```
-
-### Using [packer.nvim](https://github.com/wbthomason/packer.nvim)
-```lua
-use {
-  'yourusername/ankivim.nvim',
-  config = function()
-    require('ankivim').setup()
-  end
+    require('ankivim').setup({
+      data_dir = vim.fn.stdpath('data') .. '/ankivim',
+      deck_file = 'deck.txt',
+    })
+    
+    -- Keybindings
+    vim.keymap.set('n', '<leader>as', '<cmd>AnkiStudy<cr>', { desc = 'Anki Study' })
+    vim.keymap.set('n', '<leader>aa', '<cmd>AnkiAdd<cr>', { desc = 'Anki Add Card' })
+    vim.keymap.set('n', '<leader>ae', '<cmd>AnkiEdit<cr>', { desc = 'Anki Edit Deck' })
+    vim.keymap.set('n', '<leader>at', '<cmd>AnkiStats<cr>', { desc = 'Anki Stats' })
+  end,
 }
 ```
 
