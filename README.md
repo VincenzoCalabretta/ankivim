@@ -44,3 +44,21 @@ use {
 ### Flashcard Format
 
 Cards are stored in a simple text format:
+
+```
+- **Q:** Question
+- **A:** Answer
+- **I:** Interval (days)
+- **E:** Ease factor
+- **D:** Due date (Unix timestamp)
+- **R:** Review count
+---
+Q: what is your name?
+A: v
+I: 1
+E: 2.3
+D: 1768863759
+R: 1
+---
+
+```

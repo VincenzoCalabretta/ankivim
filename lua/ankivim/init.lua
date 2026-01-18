@@ -365,7 +365,216 @@ function M.rate_card(quality)
   M.save_deck()
 end
 
--- Show statistics
+-- Load or create session log
+function M.load_session_log()
+  local log_path = M.config.data_dir .. '/session_log.txt'
+  local file = io.open(log_path, 'r')
+  
+  if not file then
+    return {}
+  end
+  
+  local sessions = {}
+  for line in file:lines() do
+    local date, cards_studied, correct, incorrect = line:match('(%d+)|(%d+)|(%d+)|(%d+)')
+    if date then
+      table.insert(sessions, {
+        date = tonumber(date),
+        cards_studied = tonumber(cards_studied),
+        correct = tonumber(correct),
+        incorrect = tonumber(incorrect),
+      })
+    end
+  end
+  
+  file:close()
+  return sessions
+end
+
+-- Save session log
+function M.save_session_log(sessions)
+  local log_path = M.config.data_dir .. '/session_log.txt'
+  local file = io.open(log_path, 'w')
+  
+  if not file then
+    return
+  end
+  
+  for _, session in ipairs(sessions) do
+    file:write(string.format('%d|%d|%d|%d\n',
+      session.date,
+      session.cards_studied,
+      session.correct,
+      session.incorrect
+    ))
+  end
+  
+  file:close()
+end
+
+-- Track session stats
+M.session_stats = {
+  cards_studied = 0,
+  correct = 0,
+  incorrect = 0,
+}
+
+-- Modified rate_card to track stats
+function M.rate_card(quality)
+  M.calculate_next_interval(M.current_card, quality)
+  
+  -- Track session stats
+  M.session_stats.cards_studied = M.session_stats.cards_studied + 1
+  if quality >= 2 then
+    M.session_stats.correct = M.session_stats.correct + 1
+  else
+    M.session_stats.incorrect = M.session_stats.incorrect + 1
+  end
+  
+  -- Update the card in the main cards list
+  for i, card in ipairs(M.cards) do
+    if card.question == M.current_card.question then
+      M.cards[i] = M.current_card
+      break
+    end
+  end
+  
+  M.save_deck()
+  
+  -- Save session if this was the last card
+  if #M.due_cards == 0 then
+    M.save_session_stats()
+  end
+end
+
+-- Save session statistics
+function M.save_session_stats()
+  if M.session_stats.cards_studied == 0 then
+    return
+  end
+  
+  local sessions = M.load_session_log()
+  local today = os.time() - (os.time() % 86400) -- Start of today
+  
+  -- Check if we already have an entry for today
+  local found = false
+  for i, session in ipairs(sessions) do
+    if session.date == today then
+      session.cards_studied = session.cards_studied + M.session_stats.cards_studied
+      session.correct = session.correct + M.session_stats.correct
+      session.incorrect = session.incorrect + M.session_stats.incorrect
+      found = true
+      break
+    end
+  end
+  
+  if not found then
+    table.insert(sessions, {
+      date = today,
+      cards_studied = M.session_stats.cards_studied,
+      correct = M.session_stats.correct,
+      incorrect = M.session_stats.incorrect,
+    })
+  end
+  
+  M.save_session_log(sessions)
+  
+  -- Reset session stats
+  M.session_stats = {
+    cards_studied = 0,
+    correct = 0,
+    incorrect = 0,
+  }
+end
+
+-- Create a simple bar chart
+function M.create_bar_chart(values, labels, width, max_val)
+  local lines = {}
+  
+  for i, val in ipairs(values) do
+    local bar_width = math.floor((val / max_val) * width)
+    local bar = string.rep('█', bar_width)
+    local label = labels[i] or ''
+    table.insert(lines, string.format('%-12s %s %d', label, bar, val))
+  end
+  
+  return lines
+end
+
+-- Create a timeline chart
+function M.create_timeline(sessions, days)
+  local lines = {}
+  local now = os.time()
+  local day_seconds = 86400
+  
+  -- Get data for last N days
+  local timeline_data = {}
+  for i = days - 1, 0, -1 do
+    local day_start = now - (i * day_seconds)
+    day_start = day_start - (day_start % day_seconds)
+    
+    local found = false
+    for _, session in ipairs(sessions) do
+      if session.date == day_start then
+        timeline_data[days - i] = session.cards_studied
+        found = true
+        break
+      end
+    end
+    
+    if not found then
+      timeline_data[days - i] = 0
+    end
+  end
+  
+  -- Find max value for scaling
+  local max_val = 0
+  for _, val in ipairs(timeline_data) do
+    if val > max_val then
+      max_val = val
+    end
+  end
+  
+  if max_val == 0 then
+    max_val = 1
+  end
+  
+  -- Create chart (height of 10)
+  local height = 10
+  for row = height, 1, -1 do
+    local line = string.format('%2d │', math.floor((row / height) * max_val))
+    
+    for _, val in ipairs(timeline_data) do
+      local bar_height = math.floor((val / max_val) * height)
+      if bar_height >= row then
+        line = line .. '██'
+      else
+        line = line .. '  '
+      end
+    end
+    
+    table.insert(lines, line)
+  end
+  
+  -- Add x-axis
+  local axis = '   └' .. string.rep('──', days)
+  table.insert(lines, axis)
+  
+  -- Add day labels
+  local labels = '     '
+  for i = 1, days do
+    if i % 5 == 1 or i == days then
+      labels = labels .. string.format('%-2d', days - i)
+    else
+      labels = labels .. '  '
+    end
+  end
+  table.insert(lines, labels .. ' days ago')
+  
+  return lines
+end
+
+-- Show statistics with graphs
 function M.show_stats()
   M.cards = M.parse_deck()
   local total = #M.cards
@@ -385,17 +594,122 @@ function M.show_stats()
     end
   end
   
-  local msg = string.format(
-    'AnkiVim Statistics:\n\n' ..
-    'Total cards: %d\n' ..
-    'Due today: %d\n' ..
-    'New: %d\n' ..
-    'Learning: %d\n' ..
-    'Review: %d',
-    total, due, new_cards, learning, review
-  )
+  -- Load session history
+  local sessions = M.load_session_log()
   
-  vim.notify(msg, vim.log.levels.INFO)
+  -- Calculate total stats
+  local total_studied = 0
+  local total_correct = 0
+  local total_incorrect = 0
+  
+  for _, session in ipairs(sessions) do
+    total_studied = total_studied + session.cards_studied
+    total_correct = total_correct + session.correct
+    total_incorrect = total_incorrect + session.incorrect
+  end
+  
+  local accuracy = 0
+  if total_studied > 0 then
+    accuracy = math.floor((total_correct / total_studied) * 100)
+  end
+  
+  -- Create stats window
+  local buf = vim.api.nvim_create_buf(false, true)
+  local width = 80
+  local height = 40
+  local row = math.floor((vim.o.lines - height) / 2)
+  local col = math.floor((vim.o.columns - width) / 2)
+  
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = 'editor',
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = 'minimal',
+    border = 'rounded',
+    title = ' AnkiVim Statistics ',
+    title_pos = 'center',
+  })
+  
+  local lines = {
+    '',
+    '═══════════════════════════════════════════════════════════════════════════',
+    '  DECK OVERVIEW',
+    '═══════════════════════════════════════════════════════════════════════════',
+    '',
+    string.format('  Total Cards:     %d', total),
+    string.format('  Due Today:       %d', due),
+    '',
+  }
+  
+  -- Card type distribution
+  vim.list_extend(lines, {'  Card Distribution:', ''})
+  local max_cards = math.max(new_cards, learning, review, 1)
+  local bar_lines = M.create_bar_chart(
+    {new_cards, learning, review},
+    {'New', 'Learning', 'Review'},
+    40,
+    max_cards
+  )
+  for _, line in ipairs(bar_lines) do
+    table.insert(lines, '  ' .. line)
+  end
+  
+  vim.list_extend(lines, {
+    '',
+    '═══════════════════════════════════════════════════════════════════════════',
+    '  STUDY HISTORY',
+    '═══════════════════════════════════════════════════════════════════════════',
+    '',
+    string.format('  Total Studied:   %d cards', total_studied),
+    string.format('  Accuracy:        %d%%', accuracy),
+    string.format('  Correct:         %d', total_correct),
+    string.format('  Incorrect:       %d', total_incorrect),
+    '',
+  })
+  
+  -- Timeline chart
+  if #sessions > 0 then
+    vim.list_extend(lines, {'  Cards Studied (Last 30 Days):', ''})
+    local timeline = M.create_timeline(sessions, 30)
+    for _, line in ipairs(timeline) do
+      table.insert(lines, '  ' .. line)
+    end
+  else
+    table.insert(lines, '  No study history yet. Start studying to see your progress!')
+  end
+  
+  vim.list_extend(lines, {
+    '',
+    '═══════════════════════════════════════════════════════════════════════════',
+    '',
+    '  Press q to close',
+    '',
+  })
+  
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_buf_set_option(buf, 'modifiable', false)
+  
+  -- Add syntax highlighting
+  vim.api.nvim_buf_set_option(buf, 'filetype', 'ankivim-stats')
+  
+  -- Keymaps
+  vim.api.nvim_buf_set_keymap(buf, 'n', 'q', '', {
+    callback = function()
+      vim.api.nvim_win_close(win, true)
+    end,
+    noremap = true,
+    silent = true,
+  })
+  
+  vim.api.nvim_buf_set_keymap(buf, 'n', '<Esc>', '', {
+    callback = function()
+      vim.api.nvim_win_close(win, true)
+    end,
+    noremap = true,
+    silent = true,
+  })
 end
 
 return M
