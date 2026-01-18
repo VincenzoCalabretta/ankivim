@@ -1,0 +1,401 @@
+-- ankivim.lua - Main plugin file
+-- Place in: ~/.config/nvim/lua/ankivim/init.lua
+
+local M = {}
+
+-- Plugin state
+M.config = {
+  data_dir = vim.fn.stdpath('data') .. '/ankivim',
+  deck_file = 'deck.txt',
+}
+
+M.current_card = nil
+M.cards = {}
+M.due_cards = {}
+
+-- Initialize plugin
+function M.setup(opts)
+  M.config = vim.tbl_extend('force', M.config, opts or {})
+  
+  -- Create data directory if it doesn't exist
+  vim.fn.mkdir(M.config.data_dir, 'p')
+  
+  -- Create commands
+  vim.api.nvim_create_user_command('AnkiEdit', M.edit_deck, {})
+  vim.api.nvim_create_user_command('AnkiStudy', M.study, {})
+  vim.api.nvim_create_user_command('AnkiStats', M.show_stats, {})
+  vim.api.nvim_create_user_command('AnkiAdd', M.add_card, {})
+end
+
+-- Parse deck file
+function M.parse_deck()
+  local deck_path = M.config.data_dir .. '/' .. M.config.deck_file
+  local file = io.open(deck_path, 'r')
+  
+  if not file then
+    return {}
+  end
+  
+  local cards = {}
+  local current_card = nil
+  
+  for line in file:lines() do
+    if line:match('^Q:%s*(.+)') then
+      if current_card then
+        table.insert(cards, current_card)
+      end
+      current_card = {
+        question = line:match('^Q:%s*(.+)'),
+        answer = '',
+        interval = 0,
+        ease = 2.5,
+        due = os.time(),
+        reviews = 0,
+      }
+    elseif line:match('^A:%s*(.+)') and current_card then
+      current_card.answer = line:match('^A:%s*(.+)')
+    elseif line:match('^I:%s*(%d+)') and current_card then
+      current_card.interval = tonumber(line:match('^I:%s*(%d+)'))
+    elseif line:match('^E:%s*([%d%.]+)') and current_card then
+      current_card.ease = tonumber(line:match('^E:%s*([%d%.]+)'))
+    elseif line:match('^D:%s*(%d+)') and current_card then
+      current_card.due = tonumber(line:match('^D:%s*(%d+)'))
+    elseif line:match('^R:%s*(%d+)') and current_card then
+      current_card.reviews = tonumber(line:match('^R:%s*(%d+)'))
+    elseif line == '---' and current_card then
+      table.insert(cards, current_card)
+      current_card = nil
+    end
+  end
+  
+  if current_card then
+    table.insert(cards, current_card)
+  end
+  
+  file:close()
+  return cards
+end
+
+-- Save deck file
+function M.save_deck()
+  local deck_path = M.config.data_dir .. '/' .. M.config.deck_file
+  local file = io.open(deck_path, 'w')
+  
+  if not file then
+    vim.notify('Failed to save deck', vim.log.levels.ERROR)
+    return
+  end
+  
+  for _, card in ipairs(M.cards) do
+    file:write('Q: ' .. card.question .. '\n')
+    file:write('A: ' .. card.answer .. '\n')
+    file:write('I: ' .. card.interval .. '\n')
+    file:write('E: ' .. card.ease .. '\n')
+    file:write('D: ' .. card.due .. '\n')
+    file:write('R: ' .. card.reviews .. '\n')
+    file:write('---\n')
+  end
+  
+  file:close()
+end
+
+-- Edit deck file
+function M.edit_deck()
+  local deck_path = M.config.data_dir .. '/' .. M.config.deck_file
+  
+  -- Create sample deck if it doesn't exist
+  if vim.fn.filereadable(deck_path) == 0 then
+    local file = io.open(deck_path, 'w')
+    file:write('Q: What is the capital of France?\n')
+    file:write('A: Paris\n')
+    file:write('I: 0\n')
+    file:write('E: 2.5\n')
+    file:write('D: ' .. os.time() .. '\n')
+    file:write('R: 0\n')
+    file:write('---\n')
+    file:write('Q: What is 2 + 2?\n')
+    file:write('A: 4\n')
+    file:write('I: 0\n')
+    file:write('E: 2.5\n')
+    file:write('D: ' .. os.time() .. '\n')
+    file:write('R: 0\n')
+    file:write('---\n')
+    file:close()
+  end
+  
+  vim.cmd('edit ' .. deck_path)
+end
+
+-- Add a new card interactively
+function M.add_card()
+  vim.ui.input({ prompt = 'Question: ' }, function(question)
+    if not question or question == '' then return end
+    
+    vim.ui.input({ prompt = 'Answer: ' }, function(answer)
+      if not answer or answer == '' then return end
+      
+      M.cards = M.parse_deck()
+      table.insert(M.cards, {
+        question = question,
+        answer = answer,
+        interval = 0,
+        ease = 2.5,
+        due = os.time(),
+        reviews = 0,
+      })
+      M.save_deck()
+      vim.notify('Card added successfully!', vim.log.levels.INFO)
+    end)
+  end)
+end
+
+-- SM-2 algorithm for spaced repetition
+function M.calculate_next_interval(card, quality)
+  -- quality: 0=again, 1=hard, 2=good, 3=easy
+  
+  if quality < 2 then
+    card.interval = 1
+    card.ease = math.max(1.3, card.ease - 0.2)
+  else
+    if card.reviews == 0 then
+      card.interval = 1
+    elseif card.reviews == 1 then
+      card.interval = 6
+    else
+      card.interval = math.floor(card.interval * card.ease)
+    end
+    
+    if quality == 3 then
+      card.ease = card.ease + 0.15
+      card.interval = math.floor(card.interval * 1.3)
+    elseif quality == 2 then
+      -- ease stays the same
+    end
+  end
+  
+  card.reviews = card.reviews + 1
+  card.due = os.time() + (card.interval * 86400) -- convert days to seconds
+  
+  return card
+end
+
+-- Get due cards
+function M.get_due_cards()
+  M.cards = M.parse_deck()
+  local due = {}
+  local now = os.time()
+  
+  for _, card in ipairs(M.cards) do
+    if card.due <= now then
+      table.insert(due, card)
+    end
+  end
+  
+  return due
+end
+
+-- Study session
+function M.study()
+  M.due_cards = M.get_due_cards()
+  
+  if #M.due_cards == 0 then
+    vim.notify('No cards due for review!', vim.log.levels.INFO)
+    return
+  end
+  
+  M.current_card = table.remove(M.due_cards, 1)
+  M.show_question()
+end
+
+-- Show question
+function M.show_question()
+  if not M.current_card then
+    vim.notify('Study session complete!', vim.log.levels.INFO)
+    return
+  end
+  
+  local buf = vim.api.nvim_create_buf(false, true)
+  local width = 80
+  local height = 20
+  local row = math.floor((vim.o.lines - height) / 2)
+  local col = math.floor((vim.o.columns - width) / 2)
+  
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = 'editor',
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = 'minimal',
+    border = 'rounded',
+    title = ' AnkiVim - ' .. (#M.due_cards + 1) .. ' cards remaining ',
+    title_pos = 'center',
+  })
+  
+  local lines = {
+    '',
+    'Question:',
+    '─────────',
+    '',
+    M.current_card.question,
+    '',
+    '',
+    '─────────',
+    '',
+    'Press SPACE to reveal answer',
+    'Press q to quit',
+  }
+  
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_buf_set_option(buf, 'modifiable', false)
+  
+  -- Keymaps
+  vim.api.nvim_buf_set_keymap(buf, 'n', '<Space>', '', {
+    callback = function()
+      vim.api.nvim_win_close(win, true)
+      M.show_answer()
+    end,
+    noremap = true,
+    silent = true,
+  })
+  
+  vim.api.nvim_buf_set_keymap(buf, 'n', 'q', '', {
+    callback = function()
+      vim.api.nvim_win_close(win, true)
+      M.current_card = nil
+    end,
+    noremap = true,
+    silent = true,
+  })
+end
+
+-- Show answer
+function M.show_answer()
+  if not M.current_card then return end
+  
+  local buf = vim.api.nvim_create_buf(false, true)
+  local width = 80
+  local height = 25
+  local row = math.floor((vim.o.lines - height) / 2)
+  local col = math.floor((vim.o.columns - width) / 2)
+  
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = 'editor',
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = 'minimal',
+    border = 'rounded',
+    title = ' AnkiVim - Answer ',
+    title_pos = 'center',
+  })
+  
+  local lines = {
+    '',
+    'Question:',
+    '─────────',
+    '',
+    M.current_card.question,
+    '',
+    '',
+    'Answer:',
+    '─────────',
+    '',
+    M.current_card.answer,
+    '',
+    '',
+    '─────────',
+    '',
+    'How well did you know this?',
+    '',
+    '  1 - Again (review soon)',
+    '  2 - Hard (shorter interval)',
+    '  3 - Good (normal interval)',
+    '  4 - Easy (longer interval)',
+    '',
+    'Press q to quit',
+  }
+  
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_buf_set_option(buf, 'modifiable', false)
+  
+  -- Keymaps for rating
+  for i = 1, 4 do
+    vim.api.nvim_buf_set_keymap(buf, 'n', tostring(i), '', {
+      callback = function()
+        M.rate_card(i - 1)
+        vim.api.nvim_win_close(win, true)
+        
+        if #M.due_cards > 0 then
+          M.current_card = table.remove(M.due_cards, 1)
+          M.show_question()
+        else
+          M.current_card = nil
+          vim.notify('Study session complete!', vim.log.levels.INFO)
+        end
+      end,
+      noremap = true,
+      silent = true,
+    })
+  end
+  
+  vim.api.nvim_buf_set_keymap(buf, 'n', 'q', '', {
+    callback = function()
+      vim.api.nvim_win_close(win, true)
+      M.current_card = nil
+    end,
+    noremap = true,
+    silent = true,
+  })
+end
+
+-- Rate the current card
+function M.rate_card(quality)
+  M.calculate_next_interval(M.current_card, quality)
+  
+  -- Update the card in the main cards list
+  for i, card in ipairs(M.cards) do
+    if card.question == M.current_card.question then
+      M.cards[i] = M.current_card
+      break
+    end
+  end
+  
+  M.save_deck()
+end
+
+-- Show statistics
+function M.show_stats()
+  M.cards = M.parse_deck()
+  local total = #M.cards
+  local due = #M.get_due_cards()
+  
+  local new_cards = 0
+  local learning = 0
+  local review = 0
+  
+  for _, card in ipairs(M.cards) do
+    if card.reviews == 0 then
+      new_cards = new_cards + 1
+    elseif card.interval < 21 then
+      learning = learning + 1
+    else
+      review = review + 1
+    end
+  end
+  
+  local msg = string.format(
+    'AnkiVim Statistics:\n\n' ..
+    'Total cards: %d\n' ..
+    'Due today: %d\n' ..
+    'New: %d\n' ..
+    'Learning: %d\n' ..
+    'Review: %d',
+    total, due, new_cards, learning, review
+  )
+  
+  vim.notify(msg, vim.log.levels.INFO)
+end
+
+return M
