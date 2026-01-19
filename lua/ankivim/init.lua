@@ -25,6 +25,8 @@ function M.setup(opts)
   vim.api.nvim_create_user_command('AnkiStudy', M.study, {})
   vim.api.nvim_create_user_command('AnkiStats', M.show_stats, {})
   vim.api.nvim_create_user_command('AnkiAdd', M.add_card, {})
+  vim.api.nvim_create_user_command('AnkiReset', M.reset_deck, {})
+  vim.api.nvim_create_user_command('AnkiImport', M.import_cards, { range = true })
 end
 
 -- Parse deck file
@@ -710,6 +712,61 @@ function M.show_stats()
     noremap = true,
     silent = true,
   })
+end
+
+function M.reset_deck()
+  local choice = vim.fn.confirm("Reset ALL learning progress? This cannot be undone.", "&Yes\n&No", 2)
+  if choice ~= 1 then return end
+
+  M.cards = M.parse_deck()
+  local count = 0
+  
+  for _, card in ipairs(M.cards) do
+    card.interval = 0
+    card.ease = 2.5
+    card.reviews = 0
+    card.due = os.time() -- Make them due immediately
+    count = count + 1
+  end
+  
+  M.save_deck()
+  vim.notify("Reset learning state for " .. count .. " cards.", vim.log.levels.INFO)
+end
+
+-- Import cards from current buffer
+-- Format per line: Question text ;; Answer text
+function M.import_cards(opts)
+  -- Get the range of lines (visual selection or whole file if no selection)
+  local start_line = opts.line1 - 1
+  local end_line = opts.line2
+  local lines = vim.api.nvim_buf_get_lines(0, start_line, end_line, false)
+  
+  M.cards = M.parse_deck()
+  local count = 0
+  
+  for _, line in ipairs(lines) do
+    -- We use ;; as a separator between Question and Answer
+    local question, answer = line:match("^(.-)%s*;;%s*(.+)$")
+    
+    if question and answer and question ~= "" and answer ~= "" then
+      table.insert(M.cards, {
+        question = question,
+        answer = answer,
+        interval = 0,
+        ease = 2.5,
+        due = os.time(),
+        reviews = 0,
+      })
+      count = count + 1
+    end
+  end
+  
+  if count > 0 then
+    M.save_deck()
+    vim.notify("Successfully imported " .. count .. " new cards!", vim.log.levels.INFO)
+  else
+    vim.notify("No valid cards found. Use format: Question ;; Answer", vim.log.levels.WARN)
+  end
 end
 
 return M

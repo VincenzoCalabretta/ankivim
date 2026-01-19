@@ -40,6 +40,19 @@ return {
 - `:AnkiAdd` - Add a new card interactively
 - `:AnkiStudy` - Start a study session
 - `:AnkiStats` - View statistics
+- `:AnkiReset` - Reset learning state of the deck
+- `:AnkiImport` - Bulk import of questions from a file
+
+During Study Session:
+```
+SPACE - Reveal answer (when viewing question)
+1 - Again (review soon)
+2 - Hard (shorter interval)
+3 - Good (normal interval)
+4 - Easy (longer interval)
+q - Quit session
+ESC - Close stats window
+```
 
 ### Flashcard Format
 
@@ -61,4 +74,13 @@ D: 1768863759
 R: 1
 ---
 
+```
+
+### Bulk importing questions
+Type your questions using ;; to separate the question from the answer. Example:
+
+```
+What is the capital of Spain? ;; Madrid
+What does HTML stand for? ;; HyperText Markup Language
+Lua array indices start at? ;; 1
 ```
